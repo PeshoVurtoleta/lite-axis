@@ -1,0 +1,57 @@
+{
+  "name": "@zakkster/lite-axis",
+  "version": "1.0.0",
+  "description": "Zero-GC, high-performance tick generation and label formatting for charts. Produces linear, logarithmic, and time-scale ticks without hot-path heap allocations.",
+  "type": "module",
+  "main": "Axis.js",
+  "module": "Axis.js",
+  "types": "Axis.d.ts",
+  "exports": {
+    ".": {
+      "types": "Axis.d.ts",
+      "import": "Axis.js",
+      "default": "Axis.js"
+    }
+  },
+  "files": [
+    "Axis.js",
+    "Axis.d.ts",
+    "README.md",
+    "llms.txt",
+    "LICENSE.txt"
+  ],
+  "scripts": {
+    "test": "vitest run"
+  },
+  "keywords": [
+    "charts",
+    "axis",
+    "ticks",
+    "data-visualization",
+    "zero-gc",
+    "performance",
+    "scales",
+    "math",
+    "formatting",
+    "canvas",
+    "webgl"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "vitest": "^4.0.18"
+  },
+  "license": "MIT",
+  "author": "Zahary Shinikchiev <shinikchiev@yahoo.com>",
+  "homepage": "https://github.com/PeshoVurtoleta/lite-axis#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PeshoVurtoleta/lite-axis.git"
+  },
+  "bugs": {
+    "url": "https://github.com/PeshoVurtoleta/lite-axis/issues",
+    "email": "shinikchiev@yahoo.com"
+  },
+  "sideEffects": false
+}

@@ -1,0 +1,272 @@
+# @zakkster/lite-axis
+
+Zero-GC tick generation and label formatting for charts. Linear, logarithmic,
+and time-scale axes. All hot-path functions write into caller-provided typed
+arrays and return the count written — no allocations.
+
+## When to use this library
+
+Use lite-axis when you need to:
+- Generate "nice" tick values for chart axes (1, 2, 5, 10, 25, 50, ...)
+- Render axes inside a hot path (canvas/WebGL frame loop, scrolling chart, live
+  tick stream) where heap allocation per frame is unacceptable
+- Produce ASCII char-code labels for SDF/MSDF/bmfont text renderers like
+  @zakkster/lite-bmfont
+- Avoid bringing in d3-scale + d3-time-format (~30 KB) when you only need ticks
+
+Do NOT use it when you need:
+- Localized formatting (this library is strictly UTC + ASCII)
+- Non-base-10 logarithmic scales
+- Quantile/quantize/threshold scales (only linear, log, time)
+- Right-to-left or non-Latin numeric scripts in formatted output
+
+## Install
+
+```
+npm i @zakkster/lite-axis
+```
+
+## Module shape
+
+ESM only. Named exports:
+- `linearTicks(min, max, target, out, mode?)` → `number`
+- `logTicks(min, max, target, out, minor?)` → `number`
+- `timeTicks(minMs, maxMs, target, out)` → `TimeTicksResult` (shared object)
+- `thinLabels(ticks, count, pixels, minPixelSpacing, outIndices)` → `number`
+- `formatNumber(value, decimals, out, offset)` → `number`
+- `formatCurrency(value, symbolCode, decimals, out, offset)` → `number`
+- `formatTime(ms, unit, out, offset)` → `number`
+- `TIME_UNIT` const enum object
+
+Default export: object with all of the above.
+
+TypeScript types:
+- `TimeUnit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7`
+- `interface TimeTicksResult { unit: TimeUnit; count: number }`
+
+## Buffer-ownership contract
+
+Every function takes pre-allocated typed-array buffers and returns the number
+of items written. The library never allocates on the hot path.
+
+- Tick values: `Float64Array`
+- Pixel positions: `Float64Array`
+- Kept indices (from thinLabels): `Int32Array`
+- Char-code output (formatters): `Uint8Array`
+
+Sizing guidance:
+- Ticks: `Float64Array(target + 4)` is safe for `linearTicks` extend mode.
+- Char buffers: 16 bytes covers every built-in format with margin.
+- Reuse the same buffers across frames — that's the whole point.
+
+## API recipes
+
+### Linear axis (most common)
+
+```javascript
+import { linearTicks } from '@zakkster/lite-axis';
+
+const out = new Float64Array(20);
+const n = linearTicks(0, 100, 6, out);
+// out = [0, 20, 40, 60, 80, 100], n = 6
+```
+
+Modes:
+- `'extend'` (default): rounds outward; ticks may slightly exceed bounds. Use
+  for grid lines.
+- `'inside'`: strictly within `[min, max]`. Use when the axis must be bounded.
+
+Edge cases:
+- Reversed bounds (`max < min`) are swapped internally.
+- `min === max`, `target < 2`, or non-finite bounds → emits 1 fallback tick
+  (the min) and returns 1.
+- Floating-point artifacts are snapped — you won't see `0.30000000000000004`.
+
+### Log axis
+
+```javascript
+import { logTicks } from '@zakkster/lite-axis';
+
+const out = new Float64Array(20);
+const n = logTicks(0.5, 1500, 5, out);
+// out = [1, 10, 100, 1000], n = 4
+
+// Minor sub-ticks (2× and 5× per decade)
+const n2 = logTicks(10, 100, 10, out, /* minor */ true);
+// out = [10, 20, 50, 100], n2 = 4
+```
+
+Edge cases:
+- `min <= 0` or `max <= 0` → returns 0 (log of non-positive is undefined).
+- When `decades > target`, decades are sparse-skipped and `minor` is silently
+  ignored (you can't have minor ticks within decades you're already skipping).
+
+### Time axis
+
+```javascript
+import { timeTicks, TIME_UNIT } from '@zakkster/lite-axis';
+
+const out = new Float64Array(20);
+const res = timeTicks(
+    Date.UTC(2024, 0, 1),
+    Date.UTC(2024, 6, 1),
+    6,
+    out
+);
+// res.unit  === TIME_UNIT.MONTH (6)
+// res.count === 7
+```
+
+Critical gotchas:
+- **Strictly UTC.** No locale, no DST, no `Intl`. For exchange-local time
+  (NYSE EST, Tokyo JST), apply the offset to your bounds before calling, then
+  subtract it when mapping back to data coordinates.
+- **Result object is shared.** `timeTicks` returns the same module-level
+  singleton on every call. Read `res.unit` and `res.count` (or copy them out)
+  before calling again.
+- The chosen `unit` is the right value to pass to `formatTime`.
+
+Interval ladder (sub-month uses fixed ms; month/year use calendar math):
+
+| Span                | Interval choices                              |
+|---------------------|-----------------------------------------------|
+| < 1 second          | 1, 5, 10, 50, 100, 500 ms                     |
+| < 1 minute          | 1, 5, 15, 30 s                                |
+| < 1 hour            | 1, 5, 15, 30 min                              |
+| < 1 day             | 1, 3, 6, 12 h                                 |
+| < 1 month           | 1 d, 2 d, 1 w, 2 w                            |
+| < ~6 months         | calendar months snapped to month boundaries   |
+| ≥ ~6 months         | calendar years snapped to year boundaries     |
+
+### Label thinning
+
+```javascript
+import { thinLabels } from '@zakkster/lite-axis';
+
+const ticks = new Float64Array([10, 20, 30, 40]);
+const pixels = new Float64Array([0, 30, 60, 90]); // pre-mapped
+const idx = new Int32Array(4);
+
+const kept = thinLabels(ticks, 4, pixels, /* minPx */ 50, idx);
+// idx[0..kept] = indices of labels to actually render
+```
+
+Notes:
+- Greedy keep-from-left: index 0 is always kept.
+- Dimension-agnostic — works for both X-axes (pixels increase) and Y-axes
+  (pixels decrease) because spacing uses `Math.abs`.
+- Caller's job: ensure `ticks` and `pixels` are parallel and `ticks` is sorted
+  ascending by value.
+
+### Number formatter
+
+```javascript
+import { formatNumber } from '@zakkster/lite-axis';
+
+const buf = new Uint8Array(16);
+const n = formatNumber(-12.56, 1, buf, 0);
+// buf[0..n] holds char codes for "-12.6", n = 5
+```
+
+Failure modes:
+- `NaN`, `+Infinity`, `-Infinity` → returns 0. Don't render.
+- Buffer exhausted before any digit fits → returns 0.
+- Buffer exhausted mid-number → returns the partial byte count. Caller MAY
+  render a truncated number; in practice, size buffers for the worst case.
+
+### Currency formatter
+
+```javascript
+import { formatCurrency } from '@zakkster/lite-axis';
+
+const buf = new Uint8Array(16);
+const n = formatCurrency(1234.5, /* '$' */ 36, 2, buf, 0);
+// "$1234.50"
+```
+
+Notes:
+- `symbolCode` is a single ASCII byte (e.g. 36 for `$`, 35 for `#`). For
+  multi-byte symbols (€, £, ¥), pre-write them yourself and call
+  `formatNumber` with the appropriate offset.
+- On `NaN`/`Infinity`, returns 0. The symbol byte may have leaked into
+  `out[offset]` — respect the return value and don't render.
+
+### Time formatter
+
+```javascript
+import { formatTime, TIME_UNIT } from '@zakkster/lite-axis';
+
+const buf = new Uint8Array(16);
+const ms = Date.UTC(2024, 2, 15, 14, 30, 45);
+
+formatTime(ms, TIME_UNIT.SECOND, buf, 0);  // "14:30:45" (8 bytes)
+formatTime(ms, TIME_UNIT.MINUTE, buf, 0);  // "14:30"    (5 bytes)
+formatTime(ms, TIME_UNIT.DAY,    buf, 0);  // "03/15"    (5 bytes)
+formatTime(ms, TIME_UNIT.MONTH,  buf, 0);  // "Mar 24"   (6 bytes)
+formatTime(ms, TIME_UNIT.YEAR,   buf, 0);  // "2024"     (4 bytes)
+```
+
+Returns 0 on `NaN` ms or unrecognized `unit`.
+
+YEAR formatting assumes the year is in `0..9999` (chart use case). For wider
+ranges, format yourself.
+
+## Full pipeline (canonical pattern)
+
+```javascript
+import {
+    timeTicks, formatTime, thinLabels
+} from '@zakkster/lite-axis';
+
+// Allocate ONCE
+const tickBuf  = new Float64Array(64);
+const pixelBuf = new Float64Array(64);
+const indexBuf = new Int32Array(64);
+const charBuf  = new Uint8Array(16);
+
+function renderAxis(minMs, maxMs, axisWidthPx, drawText) {
+    const r = timeTicks(minMs, maxMs, 8, tickBuf);
+
+    const span = maxMs - minMs;
+    for (let i = 0; i < r.count; i++) {
+        pixelBuf[i] = ((tickBuf[i] - minMs) / span) * axisWidthPx;
+    }
+
+    const kept = thinLabels(tickBuf, r.count, pixelBuf, 60, indexBuf);
+
+    for (let i = 0; i < kept; i++) {
+        const idx = indexBuf[i];
+        const n = formatTime(tickBuf[idx], r.unit, charBuf, 0);
+        drawText(charBuf, n, pixelBuf[idx]);
+    }
+}
+```
+
+This pattern allocates exactly four typed arrays at startup and zero per frame.
+
+## Common pitfalls
+
+1. **Forgetting that `timeTicks` returns a shared object.** Don't hold the
+   reference across multiple `timeTicks` calls — the fields will mutate.
+2. **Passing local-time ms to `timeTicks`.** It's UTC-only. Apply your
+   timezone offset before calling, and remove it when mapping pixels.
+3. **Sizing tick buffers too tight.** `extend` mode can produce slightly more
+   ticks than `target`. Use `Float64Array(target + 4)` to be safe.
+4. **Treating formatter return value as length when it's actually 0.** If a
+   formatter returns 0, that means failure — don't slice the buffer or render.
+5. **Calling `thinLabels` with unsorted `pixels`.** The algorithm walks ticks
+   in array order. If your tick array isn't sorted ascending by value, the
+   greedy-from-left strategy may keep the wrong labels.
+6. **Expecting `formatCurrency` to handle €/£/¥.** It writes a single ASCII
+   byte. For multi-byte symbols, pre-write them yourself.
+
+## Companion libraries
+
+Designed to compose with:
+- [@zakkster/lite-bmfont](https://www.npmjs.com/package/@zakkster/lite-bmfont) — char-code text renderer (consumes `Uint8Array` output of formatters directly via its `drawFast` API).
+- [@zakkster/lite-color](https://www.npmjs.com/package/@zakkster/lite-color) — zero-GC color math for axis/grid styling.
+- [@zakkster/lite-ease](https://www.npmjs.com/package/@zakkster/lite-ease) — easing curves for animated chart transitions.
+
+## License
+
+MIT — Zahary Shinikchiev
