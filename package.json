@@ -1,16 +1,17 @@
 {
   "name": "@zakkster/lite-axis",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-GC, high-performance tick generation and label formatting for charts. Produces linear, logarithmic, and time-scale ticks without hot-path heap allocations.",
   "type": "module",
-  "main": "Axis.js",
-  "module": "Axis.js",
-  "types": "Axis.d.ts",
+  "main": "./Axis.js",
+  "module": "./Axis.js",
+  "types": "./Axis.d.ts",
   "exports": {
     ".": {
-      "types": "Axis.d.ts",
-      "import": "Axis.js",
-      "default": "Axis.js"
+      "node": "./Axis.js",
+      "types": "./Axis.d.ts",
+      "import": "./Axis.js",
+      "default": "./Axis.js"
     }
   },
   "files": [
